@@ -1,7 +1,7 @@
 import type { ConversationId, GenerationHooks, Tx } from '@earendil-works/pi-durable'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { expect, it } from 'vitest'
-import todosExtension, { add, DONE_LIMIT, mark, noteFor, Todos } from '../server.ts'
+import todosExtension, { add, DONE_LIMIT, edit, mark, noteFor, Todos } from '../server.ts'
 import type { ExtensionHost } from '../../../server/extensions.ts'
 import type { TodosService } from '../api.ts'
 
@@ -73,6 +73,19 @@ it('ticks and reopens a to-do, keeping only the newest done ones', async () => {
   await expect(mark(tx, 999, true)).rejects.toThrow('No to-do 999')
 })
 
+it('edits a to-do in place, keeping its id, owner and done state', async () => {
+  const { tx } = fakeTx()
+  await add(tx, 'Rename the app', 'user')
+  const ticked = await mark(tx, 1, true)
+  expect(await edit(tx, 1, '  Rename the app to my-app  ')).toEqual({
+    ...ticked,
+    text: 'Rename the app to my-app',
+  })
+  await expect(edit(tx, 999, 'x')).rejects.toThrow('No to-do 999')
+  await expect(edit(tx, 1, ' ')).rejects.toThrow('nonempty')
+  expect(await list(tx)).toEqual([{ ...ticked, text: 'Rename the app to my-app' }])
+})
+
 it('tells @ultimate the open list only when it changed', async () => {
   const { tx } = fakeTx()
   const content = async () => (await noteFor(tx, ULTIMATE, 0))?.entries[0].model[0].content
@@ -107,8 +120,11 @@ it("keeps the todo tool to @ultimate and the note to @ultimate's inputs", async 
   expect(await run(ULTIMATE, { action: 'add', text: 'Ship it', owner: 'user' })).toEqual({
     output: [{ type: 'text', text: 'Added 1 for user: Ship it' }],
   })
+  expect(await run(ULTIMATE, { action: 'edit', id: 1, text: 'Ship it today' })).toEqual({
+    output: [{ type: 'text', text: 'Edited 1: Ship it today' }],
+  })
   expect(await run(ULTIMATE, { action: 'list' })).toEqual({
-    output: [{ type: 'text', text: "The user's:\n- 1: Ship it" }],
+    output: [{ type: 'text', text: "The user's:\n- 1: Ship it today" }],
   })
   const hooks = extension.hooks![0].handlers as GenerationHooks
   const before = (conversationId: number) =>

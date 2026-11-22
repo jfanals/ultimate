@@ -71,15 +71,13 @@ export async function add(tx: Tx, text: unknown, owner: unknown, key?: unknown):
     keys.keys.splice(0, keys.keys.length - KEY_LIMIT)
     return todo
   }
-  if (typeof text !== 'string' || !text.trim()) throw new Error('text must be nonempty')
-  if (text.trim().length > TEXT_CHARS)
-    throw new Error(`text must be at most ${TEXT_CHARS} characters`)
+  const trimmed = checkedText(text)
   if (!OWNERS.includes(owner as Todo['owner']))
     throw new Error("owner must be 'user' or 'ultimate'")
   const todos = await tx.doc(Todos, ROOT_CONVERSATION_ID)
   const todo: Todo = {
     id: todos.next++,
-    text: text.trim(),
+    text: trimmed,
     owner: owner as Todo['owner'],
     at: Date.now(),
   }
@@ -87,7 +85,22 @@ export async function add(tx: Tx, text: unknown, owner: unknown, key?: unknown):
   return copyTodoBeyondTransaction(todo)
 }
 
+function checkedText(text: unknown) {
+  if (typeof text !== 'string' || !text.trim()) throw new Error('text must be nonempty')
+  if (text.trim().length > TEXT_CHARS)
+    throw new Error(`text must be at most ${TEXT_CHARS} characters`)
+  return text.trim()
+}
+
 const copyTodoBeyondTransaction = (todo: Todo): Todo => ({ ...todo })
+
+export async function edit(tx: Tx, id: unknown, text: unknown) {
+  const trimmed = checkedText(text)
+  const todo = (await tx.doc(Todos, ROOT_CONVERSATION_ID)).items.find((item) => item.id === id)
+  if (!todo) throw new Error(`No to-do ${String(id)}`)
+  todo.text = trimmed
+  return copyTodoBeyondTransaction(todo)
+}
 
 export async function mark(tx: Tx, id: unknown, done: boolean) {
   const todos = await tx.doc(Todos, ROOT_CONVERSATION_ID)
@@ -191,9 +204,9 @@ export default function todosExtension(host: ExtensionHost) {
         name: 'todo',
         deferred: true,
         description:
-          "The project's to-dos, owned by you ('ultimate') or the user ('user'): add {text, owner}, done {id}, list. Keep open loops here, not in codemode store; the user sees and ticks them in the To-dos panel, and their open questions already show there, so never add a to-do for a question. Other projects read this list with ultimate.doc('todos', 1, {project}) and ask you to add through ultimate.tell.",
+          "The project's to-dos, owned by you ('ultimate') or the user ('user'): add {text, owner}, edit {id, text} (rewords it, keeping its id, owner and done state), done {id}, list. Keep open loops here, not in codemode store; the user sees and ticks them in the To-dos panel, and their open questions already show there, so never add a to-do for a question. Other projects read this list with ultimate.doc('todos', 1, {project}) and ask you to add through ultimate.tell.",
         parameters: obj({
-          action: strEnum(['add', 'done', 'list']),
+          action: strEnum(['add', 'edit', 'done', 'list']),
           text: opt(str()),
           owner: opt(strEnum(['user', 'ultimate'])),
           id: opt(int({ minimum: 1 })),
@@ -208,6 +221,10 @@ export default function todosExtension(host: ExtensionHost) {
             if (args.action === 'add') {
               const todo = await add(tx, args.text, args.owner)
               return `Added ${todo.id} for ${todo.owner}: ${todo.text}`
+            }
+            if (args.action === 'edit') {
+              const todo = await edit(tx, args.id, args.text)
+              return `Edited ${todo.id}: ${todo.text}`
             }
             if (args.action === 'done') {
               const todo = await mark(tx, args.id, true)

@@ -11,8 +11,9 @@ and at most 300 characters. Ticking keeps the newest 50 done items and drops old
 
 ## Agents
 
-`todo {action: 'add', text, owner} | {action: 'done', id} | {action: 'list'}` belongs to @ultimate: it is deferred
-and named in `agents/ultimate.md`, and any other caller is refused. A coordinator that wants something on the list
+`todo {action: 'add', text, owner} | {action: 'edit', id, text} | {action: 'done', id} | {action: 'list'}` belongs to
+@ultimate: it is deferred and named in `agents/ultimate.md`, and any other caller is refused. `edit` rewords a to-do
+in place, keeping its id, owner and done state; like `done`, it refuses an unknown id. A coordinator that wants something on the list
 asks @ultimate.
 
 Whenever the open list changed since @ultimate last heard it, the input that starts its next run goes in after a

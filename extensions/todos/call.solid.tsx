@@ -22,14 +22,20 @@ export function TodoCall(props: SolidToolProps) {
     if (action() === 'add') return words(props.call.args.text)
     const id = props.call.args.id
     return (
-      /^Done \d+: ([^]*)$/.exec(props.call.output)?.[1] ??
+      /^(?:Done|Edited) \d+: ([^]*)$/.exec(props.call.output)?.[1] ??
       (typeof id === 'number'
         ? (todos()?.items.find((item) => item.id === id)?.text ?? (id ? `#${id}` : ''))
         : '')
     )
   }
   const verb = () =>
-    action() === 'add' ? 'Added a to-do' : action() === 'done' ? 'Done' : 'Listed to-dos'
+    action() === 'add'
+      ? 'Added a to-do'
+      : action() === 'edit'
+        ? 'Edited a to-do'
+        : action() === 'done'
+          ? 'Done'
+          : 'Listed to-dos'
   return (
     <Show
       when={props.call.status !== 'error' && props.call.status !== 'interrupted'}
