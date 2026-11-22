@@ -139,15 +139,14 @@ export function supervisor(
     closing: false,
   }))
   const { runs, launches, effects } = reloadStableProcessState
-  const chapterIsolatedRuntimeRoot = () =>
+  const runtimeRoot = (chapter: string) =>
     join(
       host.userHome,
       '.ultimate/automations',
-      host.chapter.name === FIRST_CHAPTER
-        ? basename(host.home)
-        : `${basename(host.home)}@${host.chapter.name}`,
+      chapter === FIRST_CHAPTER ? basename(host.home) : `${basename(host.home)}@${chapter}`,
     )
-  const folder = (id: string) => join(chapterIsolatedRuntimeRoot(), id)
+  const folder = (id: string) =>
+    join(runtimeRoot(isSlug(id) ? FIRST_CHAPTER : host.chapter.name), id)
   const projectDir = (id: string) => join(host.projectRoot, '.ultimate/automations', id)
   const runPath = (sub: Pick<Automation, 'id' | 'scope'>) =>
     join(sub.scope === 'project' ? projectDir(sub.id) : folder(sub.id), 'run')
@@ -743,19 +742,20 @@ export function supervisor(
   }
   const open = async () => {
     reloadStableProcessState.closing = false
-    let runtimeFoldersBeyondLedger: Dirent[]
-    try {
-      runtimeFoldersBeyondLedger = await readdir(chapterIsolatedRuntimeRoot(), {
-        withFileTypes: true,
-      })
-    } catch (error) {
-      if (!isMissing(error)) throw error
-      runtimeFoldersBeyondLedger = []
-    }
-    for (const entry of runtimeFoldersBeyondLedger) {
-      if (!entry.isDirectory() || !isId(entry.name)) continue
-      const pid = await readPid(entry.name)
-      if (pid) await cleanup(entry.name, pid, runs.get(entry.name))
+    for (const root of new Set([runtimeRoot(host.chapter.name), runtimeRoot(FIRST_CHAPTER)])) {
+      let runtimeFoldersBeyondLedger: Dirent[]
+      try {
+        runtimeFoldersBeyondLedger = await readdir(root, { withFileTypes: true })
+      } catch (error) {
+        if (!isMissing(error)) throw error
+        runtimeFoldersBeyondLedger = []
+      }
+      for (const entry of runtimeFoldersBeyondLedger) {
+        const ownFolder = isId(entry.name) && folder(entry.name) === join(root, entry.name)
+        if (!entry.isDirectory() || !ownFolder) continue
+        const pid = await readPid(entry.name)
+        if (pid) await cleanup(entry.name, pid, runs.get(entry.name))
+      }
     }
     await discover()
     const restartStateAfterDiscovery = await host

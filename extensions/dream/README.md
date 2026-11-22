@@ -80,7 +80,9 @@ Automations are recreated through their create action after the commit, with per
 A seed carries at most one enabled automation per name: building rejects duplicates. The destination starts empty;
 before each create, dream checks existing names, so a create committed just before a crash is not repeated when its
 receipt is missing. Project scripts are rediscovered, stopped, from trusted `.ultimate/automations` manifests by
-automations' own open hook; each enabled user script becomes an @ultimate-owned "Recreate script" to-do.
+automations' own open hook; the seed carries each running one with its manifest fields, and dream resumes it when
+its manifest is unchanged and it is still stopped, with per-slug receipts in `dream.seed`. A paused, failing or
+edited one stays stopped. Each enabled user script becomes an @ultimate-owned "Recreate script" to-do.
 
 ### Fall asleep and switch
 

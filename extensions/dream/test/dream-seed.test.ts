@@ -24,6 +24,7 @@ import { CloudApi } from '../../cloud/api.ts'
 import type { CloudService, LastBackup } from '../../cloud/api.ts'
 import { temp, until, eventHost } from '../../../test/helpers.ts'
 
+type Script = Seed['scripts'][number] & { enabled: boolean; state?: string }
 const openedHosts: OpenHost[] = []
 afterEach(async () => {
   for (const opened of openedHosts.splice(0)) await opened.close()
@@ -39,12 +40,16 @@ async function fixture() {
   })
   let opened: OpenHost
   let opener: () => Promise<void>
-  let scripts: (Seed['scripts'][number] & { enabled: boolean })[] = []
+  let scripts: Script[] = []
   /** A faked `CloudApi`: never the real Worker. */
   let cloud: CloudService | undefined
   const tokens = [...lineageDocs, Messages, Todos, Next]
   const resources = new Map<string, unknown>()
   const invoke = vi.fn<ExtensionHost['invoke']>(async (extension, action, args) => {
+    if (extension === 'automations' && action === 'resume') {
+      const script = scripts.find((item) => item.id === (args as { id: string }).id)!
+      return Object.assign(script, { enabled: true, state: 'running' })
+    }
     if (extension !== 'automations' || !['list', 'create', 'describe'].includes(action))
       throw new Error(`Unexpected action ${extension}/${action}`)
     const result = await automationActions[action as 'list' | 'create' | 'describe'](args, {
@@ -53,7 +58,10 @@ async function fixture() {
     return action === 'list'
       ? [
           ...(result as Automation[]),
-          ...scripts.map(({ ask, ...item }) => ({ ...item, script: { ask } })),
+          ...scripts.map(({ ask, once, secrets, to, state, ...item }) => ({
+            ...item,
+            script: { ask, once, secrets, to, state },
+          })),
         ]
       : result
   })
@@ -120,7 +128,7 @@ async function fixture() {
     get harness() {
       return opened.harness
     },
-    scripts: (items: (Seed['scripts'][number] & { enabled: boolean })[]) => {
+    scripts: (items: Script[]) => {
       scripts = items
     },
     cloud: (service: CloudService | undefined) => {
@@ -202,7 +210,14 @@ it('carries the seed into a fresh chapter once, including user memory, the hando
   )
   f.scripts([
     { id: 'A1', name: 'Watch it', ask: 'Watch the build', prompt: 'Summarise', enabled: true },
-    { id: 'build-watch', scope: 'project', name: 'Project watch', ask: 'Watch CI', enabled: true },
+    {
+      id: 'build-watch',
+      scope: 'project',
+      name: 'Project watch',
+      ask: 'Watch CI',
+      enabled: true,
+      state: 'running',
+    },
     { id: 'A2', name: 'Stopped', ask: 'Ignore', enabled: false },
   ])
   const seed = await buildSeed(f.host, PREPARED)
@@ -313,6 +328,56 @@ it('carries the seed into a fresh chapter once, including user memory, the hando
   expect(again.seed).toEqual(after.seed)
   expect(again.automations).toEqual(settled.automations)
   expect(await chapterEntries()).toEqual([entry])
+})
+
+it('keeps a project watcher that was on and unchanged on in the next chapter, resumed only once', async () => {
+  const f = await fixture()
+  await f.source()
+  const watcher = (id: string, more: Partial<Script> = {}): Script => ({
+    id,
+    scope: 'project',
+    name: id,
+    ask: `Watch ${id}`,
+    once: false,
+    to: '@ultimate',
+    enabled: true,
+    state: 'running',
+    ...more,
+  })
+  const stopped = { enabled: false, state: 'stopped' }
+  f.scripts([
+    watcher('daily', { secrets: ['GH_TOKEN'] }),
+    watcher('edited'),
+    watcher('paused', stopped),
+    watcher('writing', { state: 'writing' }),
+  ])
+  const seed = await buildSeed(f.host, PREPARED)
+  expect(seed.scripts.map((item) => item.id)).toEqual(['daily', 'edited'])
+  await writeSeed(join(f.home, 'chapters', 'fresh-roots'), seed)
+  await f.close()
+  // The new chapter discovers each committed manifest as a stopped record; one was edited meanwhile.
+  f.scripts([
+    watcher('daily', { secrets: ['GH_TOKEN'], ...stopped }),
+    watcher('edited', { ask: 'Watch it differently', ...stopped }),
+    watcher('paused', stopped),
+    watcher('writing', stopped),
+  ])
+  await requestChapter(f.home, 'fresh-roots')
+  await f.open()
+  const resumed = () =>
+    f.invoke.mock.calls.filter(([, action]) => action === 'resume').map(([, , args]) => args)
+  expect(resumed()).toEqual([{ id: 'daily' }])
+  // A crash after the resume but before its receipt, a facet reload and a restart resume nothing again.
+  await f.harness.commit(async (tx) => {
+    delete (await tx.doc(SeedState, ROOT_CONVERSATION_ID)).scripts
+  }, context)
+  await f.reopen()
+  await f.close()
+  await f.open()
+  // Paused in the new chapter, it stays paused.
+  f.scripts([watcher('daily', { secrets: ['GH_TOKEN'], ...stopped })])
+  await f.reopen()
+  expect(resumed()).toEqual([{ id: 'daily' }])
 })
 
 it.each(['on', 'off'] as const)(

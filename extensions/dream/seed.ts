@@ -1,5 +1,6 @@
 import type { Tx } from '@earendil-works/pi-durable'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { defineDoc, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable'
 import type { ExtensionHost } from '../../server/extensions.ts'
@@ -16,7 +17,8 @@ import { deliver } from './delivery.ts'
 import type { Prepared } from './refs.ts'
 import type { Seed } from './types.ts'
 
-export const SeedState = defineDoc<{ applied?: number; automations: string[] }>({
+type Receipts = { applied?: number; automations: string[]; scripts?: string[] }
+export const SeedState = defineDoc<Receipts>({
   kind: 'dream.seed',
   checkpointWhen: () => false,
   version: 1,
@@ -42,6 +44,10 @@ const conditionOf = ({
   cooldownMs,
   ...(idleFor ? { idleFor } : {}),
 })
+
+const projectDefinition = (
+  item: Pick<Seed['scripts'][number], 'name' | 'ask' | 'once' | 'secrets' | 'to'>,
+) => [item.name, item.ask, item.once, item.secrets, item.to]
 
 const builtInOf = (item: Automation | undefined) =>
   item
@@ -137,12 +143,24 @@ export async function buildSeed(host: ExtensionHost, prepared: Prepared): Promis
       names.add(name)
     }
     const watchers = automations
-      .filter((item) => item.enabled && item.script)
+      .filter(
+        (item) =>
+          item.enabled &&
+          item.script &&
+          (item.scope !== 'project' || item.script.state === 'running'),
+      )
       .map(({ id, scope, name, script, prompt, agent, model, thinking }) => ({
         id,
         ...(scope ? { scope } : {}),
         name,
         ask: script!.ask,
+        ...(scope === 'project'
+          ? {
+              once: script!.once,
+              ...(script!.secrets ? { secrets: script!.secrets } : {}),
+              to: script!.to,
+            }
+          : {}),
         ...(prompt ? { prompt } : {}),
         ...(agent ? { agent } : {}),
         ...(model ? { model } : {}),
@@ -264,6 +282,28 @@ export async function applySeed(host: ExtensionHost) {
     await harness.commit(async (tx) => {
       const saved = await tx.doc(SeedState, ROOT_CONVERSATION_ID)
       if (!saved.automations.includes(automation.name)) saved.automations.push(automation.name)
+    }, context)
+  }
+  const projectWatchers = seed.scripts.filter((item) => item.scope === 'project')
+  const discovered = projectWatchers.length
+    ? ((await host.invoke('automations', 'list', null, signal)) as Automation[])
+    : []
+  for (const watcher of projectWatchers) {
+    const receipt = await harness.snapshot(SeedState, ROOT_CONVERSATION_ID, context)
+    if (receipt?.scripts?.includes(watcher.id)) continue
+    const sub = discovered.find((item) => item.scope === 'project' && item.id === watcher.id)
+    const unchanged =
+      sub &&
+      isDeepStrictEqual(projectDefinition({ ...sub, ...sub.script! }), projectDefinition(watcher))
+    if (sub && !sub.enabled && unchanged)
+      await host
+        .invoke('automations', 'resume', { id: watcher.id }, signal)
+        .catch((error: unknown) =>
+          host.notice(`Chapter seed could not resume automation ${watcher.id}: ${String(error)}`),
+        )
+    await harness.commit(async (tx) => {
+      const saved = await tx.doc(SeedState, ROOT_CONVERSATION_ID)
+      saved.scripts = [...(saved.scripts ?? []), watcher.id]
     }, context)
   }
   harness.resume()

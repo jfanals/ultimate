@@ -433,6 +433,33 @@ it("keeps a later chapter's scripts in their own folder, apart from the first ch
   await call(server, 'pause', sub.id)
 })
 
+it('keeps a project automation in one folder across chapters, so its state does not fire it again', async () => {
+  const first = await fixture()
+  const { root, home, userHome, app } = first
+  await committed(
+    root,
+    'daily',
+    '[ -e "$AUTOMATION_STATE/sent" ] || { touch "$AUTOMATION_STATE/sent"; echo FIRE today; }; echo checked; sleep 60',
+  )
+  const log = async () =>
+    (await readFile(join(first.folder('daily'), 'output.log'), 'utf8').catch(() => '')).split('\n')
+  const fires = async () =>
+    (await server!.harness.snapshot(Automations, context))!.automations.daily.fires
+  await list(app)
+  await call(app, 'resume', 'daily')
+  await until(async () => (await fires()) === 1 && (await log()).includes('checked'))
+  await server?.close()
+  server = undefined
+  await requestChapter(home, 'next')
+  server = await fauxServer({ ...first.options, home, userHome })
+  await list(server)
+  await call(server, 'resume', 'daily')
+  await until(async () => (await log()).filter((line) => line === 'checked').length === 2)
+  expect(await fires()).toBe(0)
+  expect((await log()).filter((line) => line.startsWith('FIRE'))).toEqual(['FIRE today'])
+  await call(server, 'pause', 'daily')
+})
+
 it('keeps listing and supervising scripts after a reload bumps the ledger version', async () => {
   const { app, folder } = await fixture()
   const sub = await create(app)
